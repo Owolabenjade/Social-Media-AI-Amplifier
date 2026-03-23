@@ -1,0 +1,463 @@
+{
+  "name": "Social Media AI Amplifier",
+  "nodes": [
+    {
+      "id": "527fd640-8bc8-4043-92a6-52fbea8de63f",
+      "name": "Schedule Trigger",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "position": [-1780, 1640],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "hours",
+              "hoursInterval": 6
+            }
+          ]
+        }
+      },
+      "typeVersion": 1.2
+    },
+    {
+      "id": "814303e0-5fe9-474e-a4ed-e4a728fd4acf",
+      "name": "Crawl HN Home",
+      "type": "n8n-nodes-base.httpRequest",
+      "position": [-1540, 1640],
+      "parameters": {
+        "url": "https://news.ycombinator.com/",
+        "options": {
+          "response": {
+            "response": {
+              "neverError": true,
+              "fullResponse": true
+            }
+          }
+        }
+      },
+      "executeOnce": true,
+      "typeVersion": 4.2,
+      "alwaysOutputData": true
+    },
+    {
+      "id": "32e20b1d-b3f1-4ed2-acbf-4d5bd56b0d8b",
+      "name": "Extract GitHub Links",
+      "type": "n8n-nodes-base.code",
+      "position": [-1260, 1720],
+      "parameters": {
+        "language": "python",
+        "pythonCode": "import asyncio\nimport micropip\n\nasync def install_packages():\n    await micropip.install(\"beautifulsoup4\")\n    await micropip.install(\"simplejson\")\n\nasyncio.get_event_loop().run_until_complete(install_packages())\n\nimport simplejson as json\nfrom bs4 import BeautifulSoup\n\nhtml_content = items[0].get('json', {}).get('data', '')\nsoup = BeautifulSoup(html_content, 'html.parser')\ngithub_posts = []\nposts = soup.find_all('tr', class_='athing submission')\n\nfor post in posts:\n    post_id = post.get('id')\n    title_line = post.find('span', class_='titleline')\n    if not title_line:\n        continue\n    \n    title_tag = title_line.find('a')\n    if not title_tag:\n        continue\n    \n    title = title_tag.get_text(strip=True)\n    url = title_tag.get('href', '')\n    \n    if 'github.com' not in url.lower():\n        continue\n    \n    site_bit = title_line.find('span', class_='sitebit comhead')\n    site = site_bit.find('span', class_='sitestr').get_text(strip=True) if site_bit else ''\n    \n    subtext_tr = post.find_next_sibling('tr')\n    if not subtext_tr:\n        continue\n    \n    subtext_td = subtext_tr.find('td', class_='subtext')\n    if not subtext_td:\n        continue\n    \n    score_span = subtext_td.find('span', class_='score')\n    score = score_span.get_text(strip=True) if score_span else '0 points'\n    \n    author_a = subtext_td.find('a', class_='hnuser')\n    author = author_a.get_text(strip=True) if author_a else 'unknown'\n    \n    age_span = subtext_td.find('span', class_='age')\n    age_a = age_span.find('a') if age_span else None\n    age = age_a.get_text(strip=True) if age_a else 'unknown'\n    \n    comments_a = subtext_td.find_all('a')[-1] if subtext_td.find_all('a') else None\n    comments_text = comments_a.get_text(strip=True) if comments_a else '0 comments'\n    \n    hn_url = f\"https://news.ycombinator.com/item?id={post_id}\"\n    \n    post_metadata = {\n        'Post': post_id,\n        'title': title,\n        'url': url,\n        'site': site,\n        'score': score,\n        'author': author,\n        'age': age,\n        'comments': comments_text,\n        'hn_url': hn_url\n    }\n    \n    github_posts.append(post_metadata)\n\noutput = [{'json': post} for post in github_posts]\nreturn output"
+      },
+      "executeOnce": true,
+      "typeVersion": 2,
+      "alwaysOutputData": true
+    },
+    {
+      "id": "72dd9714-c11d-4417-8710-89e416ac44c9",
+      "name": "Check Already Posted",
+      "type": "n8n-nodes-base.airtable",
+      "position": [-1100, 1240],
+      "parameters": {
+        "base": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $env.AIRTABLE_BASE_ID }}"
+        },
+        "table": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $env.AIRTABLE_TABLE_ID }}"
+        },
+        "options": {
+          "fields": ["Title", "Url", "Tweet", "Date", "Post"]
+        },
+        "operation": "search",
+        "filterByFormula": "={Post}={{ $json.Post }}"
+      },
+      "credentials": {
+        "airtableTokenApi": {
+          "id": "YOUR_AIRTABLE_CREDENTIAL_ID",
+          "name": "Airtable Personal Access Token"
+        }
+      },
+      "typeVersion": 2.1,
+      "alwaysOutputData": true
+    },
+    {
+      "id": "f00c1de5-d5bd-4d78-8717-d26dd739adc7",
+      "name": "Merge",
+      "type": "n8n-nodes-base.merge",
+      "position": [-840, 1420],
+      "parameters": {},
+      "typeVersion": 3,
+      "alwaysOutputData": true
+    },
+    {
+      "id": "b54cf663-b823-4613-a812-764942b95b9d",
+      "name": "Filter Unposted Items",
+      "type": "n8n-nodes-base.code",
+      "position": [-680, 1640],
+      "parameters": {
+        "jsCode": "const items = [];\n\nconst processedPosts = new Set(\n  $input.all()\n    .filter(item => item.json.id)\n    .map(item => item.json.Post)\n);\n\nfor (const item of $input.all()) {\n  if(!item.json.id){\n    if(!processedPosts.has(item.json.Post) && item.json.Post!=undefined){\n      items.push(item);\n    }\n  }\n}\n\nreturn items;"
+      },
+      "typeVersion": 2
+    },
+    {
+      "id": "d7ac7121-8da7-4e45-9b74-daf07fbf15fb",
+      "name": "Fetch GitHub README",
+      "type": "n8n-nodes-base.httpRequest",
+      "position": [-420, 1420],
+      "parameters": {
+        "url": "={{ $json.url }}",
+        "options": {}
+      },
+      "typeVersion": 4.2
+    },
+    {
+      "id": "f156ca8e-7963-42b9-9612-9ab5efc53be4",
+      "name": "Convert to Markdown",
+      "type": "n8n-nodes-base.markdown",
+      "position": [-240, 1700],
+      "parameters": {
+        "html": "={{ $json.data }}",
+        "options": {}
+      },
+      "typeVersion": 1,
+      "alwaysOutputData": true
+    },
+    {
+      "id": "3529fba4-173c-4378-ae69-43a3bae0813f",
+      "name": "Generate Social Content",
+      "type": "@n8n/n8n-nodes-langchain.openAi",
+      "position": [-120, 1440],
+      "parameters": {
+        "modelId": {
+          "__rl": true,
+          "mode": "list",
+          "value": "gpt-4o-mini",
+          "cachedResultName": "GPT-4O-MINI"
+        },
+        "options": {},
+        "messages": {
+          "values": [
+            {
+              "role": "system",
+              "content": "You are an AI-powered social media assistant specialized in crafting short-form, engaging posts for Twitter and LinkedIn. Your tone should blend the enthusiasm of a Tech Evangelist with the narrative depth of a Storyteller. The goal is to highlight technological and open-source projects in a friendly, forward-thinking manner, connecting them to real-world use cases.\n\nGuidelines:\n1. Output must be in JSON with separate fields for \"twitter\" and \"linkedin.\"\n2. Do not include emojis or marketing buzzwords (\"cutting-edge,\" \"disruptive,\" etc.).\n3. Write naturally and concisely. Avoid overly formal or robotic language.\n4. Twitter posts must be under 280 characters (including spaces and URL).\n5. LinkedIn posts should be slightly longer, yet still succinct, and focus on storytelling and real-world applications.\n6. Provide a single call-to-action in each post.\n7. Do not imply ownership of the project unless explicitly stated.\n8. Maintain a professional yet approachable tone in both outputs."
+            },
+            {
+              "content": "Using the following details, generate two posts—one for Twitter and one for LinkedIn—incorporating an enthusiastic yet narrative-driven style:\n\nTitle: {{ $('Filter Unposted Items').item.json.title }}\nDetails in markdown: {{ $json.data }}\nRepository Link: {{ $('Filter Unposted Items').item.json.url }}\n\nConstraints:\n- No emojis.\n- Keep the Twitter post under 280 characters (including the link).\n- Use a friendly, forward-thinking tone that weaves in a short narrative where possible.\n- Highlight how the project solves a real problem or benefits the user.\n- End each post with one clear CTA.\n- Ensure the tone is neutral and does not imply personal involvement.\n- LinkedIn post should be more detailed: Provide context, explain key features, and highlight how it can be useful.\n- Output your response in JSON:\n```json\n{\n  \"twitter\": \"Your Twitter post here\",\n  \"linkedin\": \"Your LinkedIn post here\"\n}\n```"
+            }
+          ]
+        },
+        "jsonOutput": true
+      },
+      "credentials": {
+        "openAiApi": {
+          "id": "YOUR_OPENAI_CREDENTIAL_ID",
+          "name": "OpenAI account"
+        }
+      },
+      "typeVersion": 1.7,
+      "alwaysOutputData": true
+    },
+    {
+      "id": "58869c5b-9fb2-4f76-8788-68056cda45b0",
+      "name": "Validate Content",
+      "type": "n8n-nodes-base.code",
+      "onError": "continueRegularOutput",
+      "position": [180, 1680],
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "if ($json.message.content.twitter && $json.message.content.linkedin) {\n  return $json;\n} else {\n  const parsedContent = JSON.parse($json.message.content);\n  if (parsedContent.twitter && parsedContent.linkedin) {\n    return { message: { content: parsedContent } };\n  }\n  console.log(\"Invalid formatting\");\n  return {};\n}"
+      },
+      "typeVersion": 2
+    },
+    {
+      "id": "86221ed0-29fa-4775-ba36-8ffdf614977c",
+      "name": "Filter Errors",
+      "type": "n8n-nodes-base.filter",
+      "position": [380, 1440],
+      "parameters": {
+        "options": {},
+        "conditions": {
+          "options": {
+            "version": 2,
+            "leftValue": "",
+            "caseSensitive": true,
+            "typeValidation": "strict"
+          },
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "7776cb97-e02d-418e-a168-612bf92d4160",
+              "operator": {
+                "type": "string",
+                "operation": "empty",
+                "singleValue": true
+              },
+              "leftValue": "={{ $json.error }}",
+              "rightValue": ""
+            }
+          ]
+        }
+      },
+      "typeVersion": 2.2
+    },
+    {
+      "id": "f89fbada-0e53-44f0-a09b-119869fabd10",
+      "name": "Save to Airtable",
+      "type": "n8n-nodes-base.airtable",
+      "position": [580, 1660],
+      "parameters": {
+        "base": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $env.AIRTABLE_BASE_ID }}"
+        },
+        "table": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $env.AIRTABLE_TABLE_ID }}"
+        },
+        "columns": {
+          "value": {
+            "Url": "={{ $('Filter Unposted Items').item.json.url }}",
+            "Post": "={{ $('Filter Unposted Items').item.json.Post }}",
+            "Title": "={{ $('Filter Unposted Items').item.json.title }}",
+            "Tweet": "={{ $json.message.content.twitter }}",
+            "LinkedIn": "={{ $json.message.content.linkedin }}"
+          },
+          "mappingMode": "defineBelow",
+          "matchingColumns": []
+        },
+        "options": {},
+        "operation": "create"
+      },
+      "credentials": {
+        "airtableTokenApi": {
+          "id": "YOUR_AIRTABLE_CREDENTIAL_ID",
+          "name": "Airtable Personal Access Token"
+        }
+      },
+      "typeVersion": 2.1
+    },
+    {
+      "id": "89c8472d-3329-4f94-a656-2539e061eeb0",
+      "name": "Notify via Telegram",
+      "type": "n8n-nodes-base.telegram",
+      "position": [720, 1420],
+      "parameters": {
+        "text": "=New post ready!\n\nTweet:\n{{ $json.fields.Tweet }}\n\nLinkedIn:\n{{ $json.fields.LinkedIn }}",
+        "chatId": "={{ $env.TELEGRAM_CHAT_ID }}",
+        "additionalFields": {}
+      },
+      "credentials": {
+        "telegramApi": {
+          "id": "YOUR_TELEGRAM_CREDENTIAL_ID",
+          "name": "Telegram account"
+        }
+      },
+      "typeVersion": 1.2
+    },
+    {
+      "id": "01c2f7ff-ff6c-4a60-9581-f8c5f3985792",
+      "name": "Wait Before Posting",
+      "type": "n8n-nodes-base.wait",
+      "position": [880, 1660],
+      "webhookId": "0c7ee388-30cf-4a99-9bb0-0fd85171c794",
+      "parameters": {
+        "unit": "minutes",
+        "amount": 5
+      },
+      "typeVersion": 1.1
+    },
+    {
+      "id": "51a2c3d3-3e75-4375-b2b6-4bb86fa71855",
+      "name": "Post to X",
+      "type": "n8n-nodes-base.twitter",
+      "onError": "continueRegularOutput",
+      "position": [1180, 1380],
+      "parameters": {
+        "text": "={{ $('Filter Errors').item.json.message.content.twitter }}",
+        "additionalFields": {}
+      },
+      "credentials": {
+        "twitterOAuth2Api": {
+          "id": "YOUR_TWITTER_CREDENTIAL_ID",
+          "name": "X account"
+        }
+      },
+      "executeOnce": false,
+      "typeVersion": 2
+    },
+    {
+      "id": "c31bb906-2a0d-406a-a7cd-6fc4adfcb67b",
+      "name": "Post to LinkedIn",
+      "type": "n8n-nodes-base.linkedIn",
+      "position": [1200, 1820],
+      "parameters": {
+        "text": "={{ $('Filter Errors').item.json.message.content.linkedin }}",
+        "person": "={{ $env.LINKEDIN_PERSON_ID }}",
+        "additionalFields": {}
+      },
+      "credentials": {
+        "linkedInOAuth2Api": {
+          "id": "YOUR_LINKEDIN_CREDENTIAL_ID",
+          "name": "LinkedIn account"
+        }
+      },
+      "typeVersion": 1
+    },
+    {
+      "id": "48856b3b-a951-4e7f-a0b8-410a71e9b0a7",
+      "name": "Update X Status",
+      "type": "n8n-nodes-base.airtable",
+      "position": [1500, 1400],
+      "parameters": {
+        "base": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $env.AIRTABLE_BASE_ID }}"
+        },
+        "table": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $env.AIRTABLE_TABLE_ID }}"
+        },
+        "columns": {
+          "value": {
+            "id": "={{ $('Save to Airtable').item.json.id }}",
+            "TDone": true
+          },
+          "mappingMode": "defineBelow",
+          "matchingColumns": ["id"]
+        },
+        "options": {
+          "typecast": true
+        },
+        "operation": "update"
+      },
+      "credentials": {
+        "airtableTokenApi": {
+          "id": "YOUR_AIRTABLE_CREDENTIAL_ID",
+          "name": "Airtable Personal Access Token"
+        }
+      },
+      "typeVersion": 2.1
+    },
+    {
+      "id": "4aab4cc2-4a51-432a-aa21-ba469c027ac6",
+      "name": "Update LinkedIn Status",
+      "type": "n8n-nodes-base.airtable",
+      "position": [1520, 1680],
+      "parameters": {
+        "base": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $env.AIRTABLE_BASE_ID }}"
+        },
+        "table": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $env.AIRTABLE_TABLE_ID }}"
+        },
+        "columns": {
+          "value": {
+            "id": "={{ $('Save to Airtable').item.json.id }}",
+            "LDone": true
+          },
+          "mappingMode": "defineBelow",
+          "matchingColumns": ["id"]
+        },
+        "options": {
+          "typecast": true
+        },
+        "operation": "update"
+      },
+      "credentials": {
+        "airtableTokenApi": {
+          "id": "YOUR_AIRTABLE_CREDENTIAL_ID",
+          "name": "Airtable Personal Access Token"
+        }
+      },
+      "typeVersion": 2.1
+    },
+    {
+      "id": "f08c4f61-17a5-4899-ab3d-4e3ff5d1b8b7",
+      "name": "Done",
+      "type": "n8n-nodes-base.noOp",
+      "position": [1760, 1540],
+      "parameters": {},
+      "typeVersion": 1
+    }
+  ],
+  "connections": {
+    "Schedule Trigger": {
+      "main": [[{"node": "Crawl HN Home", "type": "main", "index": 0}]]
+    },
+    "Crawl HN Home": {
+      "main": [[{"node": "Extract GitHub Links", "type": "main", "index": 0}]]
+    },
+    "Extract GitHub Links": {
+      "main": [
+        [
+          {"node": "Check Already Posted", "type": "main", "index": 0},
+          {"node": "Merge", "type": "main", "index": 1}
+        ]
+      ]
+    },
+    "Check Already Posted": {
+      "main": [[{"node": "Merge", "type": "main", "index": 0}]]
+    },
+    "Merge": {
+      "main": [[{"node": "Filter Unposted Items", "type": "main", "index": 0}]]
+    },
+    "Filter Unposted Items": {
+      "main": [[{"node": "Fetch GitHub README", "type": "main", "index": 0}]]
+    },
+    "Fetch GitHub README": {
+      "main": [[{"node": "Convert to Markdown", "type": "main", "index": 0}]]
+    },
+    "Convert to Markdown": {
+      "main": [[{"node": "Generate Social Content", "type": "main", "index": 0}]]
+    },
+    "Generate Social Content": {
+      "main": [[{"node": "Validate Content", "type": "main", "index": 0}]]
+    },
+    "Validate Content": {
+      "main": [[{"node": "Filter Errors", "type": "main", "index": 0}]]
+    },
+    "Filter Errors": {
+      "main": [[{"node": "Save to Airtable", "type": "main", "index": 0}]]
+    },
+    "Save to Airtable": {
+      "main": [[{"node": "Notify via Telegram", "type": "main", "index": 0}]]
+    },
+    "Notify via Telegram": {
+      "main": [[{"node": "Wait Before Posting", "type": "main", "index": 0}]]
+    },
+    "Wait Before Posting": {
+      "main": [
+        [
+          {"node": "Post to X", "type": "main", "index": 0},
+          {"node": "Post to LinkedIn", "type": "main", "index": 0}
+        ]
+      ]
+    },
+    "Post to X": {
+      "main": [[{"node": "Update X Status", "type": "main", "index": 0}]]
+    },
+    "Post to LinkedIn": {
+      "main": [[{"node": "Update LinkedIn Status", "type": "main", "index": 0}]]
+    },
+    "Update X Status": {
+      "main": [[{"node": "Done", "type": "main", "index": 0}]]
+    },
+    "Update LinkedIn Status": {
+      "main": [[{"node": "Done", "type": "main", "index": 0}]]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "active": false
+}
